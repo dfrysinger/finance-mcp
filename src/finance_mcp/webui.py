@@ -671,7 +671,6 @@ function monthsAgoStart(n) {
 const TABS = [
   { id:"accounts",      label:"Accounts",      filters:[] },
   { id:"redflags",      label:"Red flags",     filters:[ {k:"as_of",type:"date"} ] },
-  { id:"category_rules", label:"Rules",       filters:[] },
   { id:"transactions",  label:"Transactions",
       range:{start:"start_date",end:"end_date"},
       filters:[
@@ -701,6 +700,7 @@ const TABS = [
       {k:"start",type:"date",def:monthsAgoStart(5)}, {k:"end",type:"date",def:todayIso()},
       {k:"day_tolerance",type:"number",def:7},
       {k:"min_occurrences",type:"number",def:3} ] },
+  { id:"category_rules", label:"Rules",       filters:[] },
 ];
 
 let current = TABS[0];
@@ -1124,7 +1124,7 @@ const RENDER = {
     ];
     let rows = rules;
     const s = _sort[current.id];
-    if (s?.col !== null) {
+    if (s && s.col !== null) {
       const c = cols[s.col];
       rows = rows.slice().sort((a,b) => {
         const va = c.get ? c.get(a) : a[c.k];
@@ -1193,7 +1193,7 @@ const RENDER = {
     ];
     let rows = d.transactions;
     const s = _sort[current.id];
-    if (s?.col !== null) {
+    if (s && s.col !== null) {
       const c = cols[s.col];
       rows = rows.slice().sort((a,b) => {
         const va = c.get ? c.get(a) : a[c.k];
@@ -1226,7 +1226,7 @@ const RENDER = {
     let rows = Array.isArray(groups) ? groups
       : Object.entries(groups).map(([k,v])=>({key:k, ...(typeof v==='object'?v:{value:v})}));
     const s = _sort[current.id];
-    if (s?.col !== null) {
+    if (s && s.col !== null) {
       const c = cols[s.col];
       rows = rows.slice().sort((a,b) => {
         const va = c.get(a), vb = c.get(b);
