@@ -98,7 +98,7 @@ def _parse_date(raw: str | None) -> datetime | None:
     if not raw:
         return None
     s = raw.strip()
-    for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m/%d/%y"):
+    for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m/%d/%y", "%b-%d-%Y", "%d-%b-%Y"):
         try:
             dt = datetime.strptime(s, fmt)
         except ValueError:
@@ -209,6 +209,11 @@ class RawRow:
     # When it cleared, if the source reports a posting/clearing date distinct
     # from the transaction date (cards do). Defaults to the transaction date.
     posted_date: datetime | None = None
+    # Optional per-row account identity (for aggregate exports like Fidelity
+    # Full View that mix multiple accounts in one file). When set, overrides
+    # the file-level identity for this row.
+    account_id: str | None = None
+    account_name: str | None = None
 
 
 class AccountIdentity(NamedTuple):
@@ -436,11 +441,47 @@ class FidelityAdapter(Adapter):
         )
 
 
+class FidelityFullViewAdapter(Adapter):
+    """Fidelity 'Full View' aggregate export spanning multiple connected accounts.
+
+    One file contains rows for several accounts; the ``Account`` column selects
+    the account per row, so account identity is derived per row rather than from
+    the filename.
+    """
+
+    source = "fidelity_fullview"
+    org = "Fidelity Full View"
+    required = {"description", "date", "category", "subcategory", "type", "account", "amount"}
+
+    def account_identity(self, path: Path) -> AccountIdentity:
+        return AccountIdentity(f"{self.source}:aggregate", "Fidelity Full View", ambiguous=False)
+
+    def parse_row(self, row: dict[str, str]) -> RawRow | None:
+        date = _parse_date(row.get("date"))
+        amount = _parse_amount(row.get("amount"))
+        if date is None or amount is None:
+            return None
+        account = (row.get("account") or "").strip()
+        account_id = f"{self.source}:{account.lower().replace(' ', '_')}" if account else None
+        desc = (row.get("description") or "").strip()
+        memo = _join_detail(row.get("category"), row.get("subcategory"), row.get("type"), row.get("modifications"))
+        return RawRow(
+            date=date,
+            amount=amount,
+            description=desc,
+            payee=desc or None,
+            memo=memo,
+            account_id=account_id,
+            account_name=account or None,
+        )
+
+
 ADAPTERS: list[Adapter] = [
     SchwabAdapter(),
     AppleCardAdapter(),
     ChaseAdapter(),
     FidelityAdapter(),
+    FidelityFullViewAdapter(),
 ]
 
 
@@ -541,7 +582,7 @@ def parse_file_detailed(path: Path) -> ParsedFile:
     if adapter is None:
         raise ImportError_(f"Unrecognized statement format: {path.name}")
     identity = adapter.account_identity(path)
-    account_id, account_name = identity.account_id, identity.account_name
+    file_account_id, file_account_name = identity.account_id, identity.account_name
 
     seen: dict[tuple[str, str, str, str | None], int] = {}
     out: list[dict] = []
@@ -551,6 +592,8 @@ def parse_file_detailed(path: Path) -> ParsedFile:
         if raw is None:
             skipped += 1
             continue
+        account_id = raw.account_id or file_account_id
+        account_name = raw.account_name or file_account_name
         # The display amount keeps the source decimal scale (e.g. "1000.00"); the
         # id key uses the scale-canonical form so a re-export that varies the
         # scale (5.0 vs 5.00) maps to the same id and stays idempotent.
@@ -564,7 +607,7 @@ def parse_file_detailed(path: Path) -> ParsedFile:
         # STABLE keyed field (day, amount, description, payee). It -- not the
         # optional detail in memo -- separates such rows, so the id stays stable
         # across exports that differ in which optional columns they carry.
-        key = (date_key, amount_key, raw.description, raw.payee)
+        key = (account_id, date_key, amount_key, raw.description, raw.payee)
         occurrence = seen.get(key, 0)
         seen[key] = occurrence + 1
         txn_id = _synthetic_id(
@@ -591,10 +634,10 @@ def parse_file_detailed(path: Path) -> ParsedFile:
         )
     return ParsedFile(
         adapter.source,
-        account_id,
+        file_account_id,
         out,
         skipped,
-        account_name=account_name,
+        account_name=file_account_name,
         account_ambiguous=identity.ambiguous,
     )
 

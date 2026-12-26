@@ -383,10 +383,16 @@ def net_worth_history(conn: sqlite3.Connection) -> list[dict]:
     ``{date, total, account_count}`` ordered oldest-first.
     """
     rows = conn.execute(
-        "SELECT substr(balance_date, 1, 10) AS date, "
-        "ROUND(SUM(balance_float), 2) AS total, COUNT(DISTINCT account_id) AS account_count "
-        "FROM balance_snapshots WHERE balance_float IS NOT NULL "
-        "GROUP BY substr(balance_date, 1, 10) ORDER BY date"
+        "SELECT date, ROUND(SUM(balance_float), 2) AS total, "
+        "COUNT(DISTINCT account_id) AS account_count FROM ("
+        "  SELECT account_id, substr(balance_date, 1, 10) AS date, "
+        "         balance_float, "
+        "         ROW_NUMBER() OVER ("
+        "             PARTITION BY account_id, substr(balance_date, 1, 10) "
+        "             ORDER BY balance_date_ts DESC, recorded_at DESC"
+        "         ) AS rn "
+        "  FROM balance_snapshots WHERE balance_float IS NOT NULL"
+        ") WHERE rn = 1 GROUP BY date ORDER BY date"
     ).fetchall()
     return [dict(r) for r in rows]
 
