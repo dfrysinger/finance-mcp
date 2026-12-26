@@ -36,6 +36,7 @@ _ENDPOINTS: dict[str, tuple] = {
     "networth": (server.net_worth_history, {}),
     "stats": (server.archive_stats, {}),
     "categorization": (server.categorization_status, {}),
+    "category_rules": (server.list_category_rules, {}),
     "transactions": (
         server.get_transactions,
         {
@@ -699,9 +700,37 @@ const TABS = [
       {k:"start",type:"date",def:monthsAgoStart(5)}, {k:"end",type:"date",def:todayIso()},
       {k:"day_tolerance",type:"number",def:7},
       {k:"min_occurrences",type:"number",def:3} ] },
+  { id:"category_rules", label:"Rules",       filters:[] },
 ];
 
 let current = TABS[0];
+let _sort = {}; // tabId -> {col, dir}
+let _drillDown = null; // {key, value} pending filter to apply on next load
+
+// Global sort handler referenced by inline onclick in sortable table headers.
+// _sort is per-tab so switching tabs doesn't carry over a sort column that
+// doesn't exist on the new tab's table.
+function onSort(i) {
+  const s = _sort[current.id] = _sort[current.id] || {col: null, dir: "asc"};
+  if (s.col === i) s.dir = s.dir === "asc" ? "desc" : "asc";
+  else { s.col = i; s.dir = "asc"; }
+  load();
+}
+// Clicking a spending summary group drills down into the Transactions tab,
+// filtering to that group's category/account/org/month/envelope.
+function drillDown(el) {
+  const name = el.getAttribute("data-name");
+  const groupBy = filterVal($("f_group_by")) || "category";
+  // Capture the current date range so the transactions view shows the same month.
+  let start = null, end = null;
+  if (current.range) {
+    start = filterVal($("f_" + current.range.start));
+    end = filterVal($("f_" + current.range.end));
+  }
+  _drillDown = {key: groupBy, value: name, start, end};
+  const t = TABS.find(t => t.id === "transactions");
+  if (t) selectTab(t);
+}
 const $ = (id) => document.getElementById(id);
 
 function money(v) {
@@ -715,9 +744,18 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"]/g, c =>
     ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
-function table(rows, cols) {
+function table(rows, cols, opts={}) {
   if (!rows || !rows.length) return `<p class="muted">No rows.</p>`;
-  const head = cols.map(c => `<th class="${c.num?'num':''}">${esc(c.label)}</th>`).join("");
+  const {sortCol=null, sortDir="asc", onSort=null} = opts;
+  const head = cols.map((c,i) => {
+    const cls = c.num?'num':'';
+    let label = esc(c.label);
+    if (onSort) {
+      const indicator = sortCol === i ? (sortDir === "asc" ? " ▲" : " ▼") : "";
+      label = `<span onclick="onSort(${i})" style="cursor:pointer;user-select:none">${label}${indicator}</span>`;
+    }
+    return `<th class="${cls}">${label}</th>`;
+  }).join("");
   const body = rows.map(r => "<tr>" + cols.map(c => {
     const raw = c.get ? c.get(r) : r[c.k];
     const cell = c.money ? money(raw) : (c.html ? raw : esc(raw));
@@ -1016,6 +1054,14 @@ function collectParams() {
     const v = filterVal($("f_" + k));
     if (v !== undefined && v !== "") p.set(k, v);
   }
+  // Apply a pending drill-down filter (clicked from a spending summary group).
+  if (_drillDown && current.id === "transactions") {
+    if (_drillDown.key === "category") p.set("category", _drillDown.value);
+    else p.set("search", _drillDown.value);
+    if (_drillDown.start) p.set("start_date", _drillDown.start);
+    if (_drillDown.end) p.set("end_date", _drillDown.end);
+    _drillDown = null;
+  }
   return p.toString();
 }
 
@@ -1068,6 +1114,41 @@ const RENDER = {
     }
     return out;
   },
+  category_rules(d) {
+    const rules = d.rules || [];
+    if (!rules.length) {
+      return `<p class="muted">No category rules yet. Add them with <code>finance-mcp rules add</code>.</p>`;
+    }
+    const cols = [
+      {k:"rule_id",label:"#",num:true},
+      {k:"pattern",label:"Pattern"},
+      {k:"category",label:"Category"},
+      {k:"field",label:"Field"},
+      {label:"Transfer",get:r=>r.is_transfer?pill("yes","good"):""},
+      {k:"priority",label:"Priority",num:true},
+      {k:"match_mode",label:"Match mode"},
+      {k:"account_id",label:"Account"},
+      {k:"created_at",label:"Created"},
+    ];
+    let rows = rules;
+    const s = _sort[current.id];
+    if (s && s.col !== null) {
+      const c = cols[s.col];
+      rows = rows.slice().sort((a,b) => {
+        const va = c.get ? c.get(a) : a[c.k];
+        const vb = c.get ? c.get(b) : b[c.k];
+        if (typeof va === "number" && typeof vb === "number") {
+          return s.dir === "asc" ? va - vb : vb - va;
+        }
+        const sa = String(va ?? ""), sb = String(vb ?? "");
+        return s.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+      });
+    }
+    return table(rows, cols, {
+      sortCol: s?.col ?? null, sortDir: s?.dir ?? "asc",
+      onSort: onSort
+    });
+  },
   accounts(d) {
     if (d.synced_at) $("syncedAt").textContent = "synced " + d.synced_at;
     const rows = (d.accounts||[]).slice().sort((a,b)=>(b.balance||0)-(a.balance||0));
@@ -1110,27 +1191,64 @@ const RENDER = {
   },
   transactions(d) {
     const note = `<p class="muted">${d.returned} of ${d.total_matches} matches shown.</p>`;
-    return note + table(d.transactions, [
+    const cols = [
       {k:"posted",label:"Date"},
       {k:"account_name",label:"Account"},
       {label:"Description",get:r=>r.description||r.payee||r.memo||""},
       {k:"amount_float",label:"Amount",num:true,money:true},
       {k:"category",label:"Category"},
       {label:"Xfer",html:true,get:r=>r.is_transfer?pill("transfer"):""},
-    ]);
+    ];
+    let rows = d.transactions;
+    const s = _sort[current.id];
+    if (s && s.col !== null) {
+      const c = cols[s.col];
+      rows = rows.slice().sort((a,b) => {
+        const va = c.get ? c.get(a) : a[c.k];
+        const vb = c.get ? c.get(b) : b[c.k];
+        if (typeof va === "number" && typeof vb === "number") {
+          return s.dir === "asc" ? va - vb : vb - va;
+        }
+        const sa = String(va ?? ""), sb = String(vb ?? "");
+        return s.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+      });
+    }
+    return note + table(rows, cols, {
+      sortCol: s?.col ?? null, sortDir: s?.dir ?? "asc",
+      onSort: onSort
+    });
   },
   summary(d) {
-    const groups = d.groups || d.summary || [];
-    const rows = Array.isArray(groups) ? groups
-      : Object.entries(groups).map(([k,v])=>({key:k, ...(typeof v==='object'?v:{value:v})}));
-    return table(rows, [
-      {label:"Group",get:r=>r.key ?? r.group ?? r.name},
+    const cols = [
+      {label:"Group",html:true,get:r=>{
+        const name = esc(r.key ?? r.group ?? r.name);
+        return `<span class="link" onclick="drillDown(this)" data-name="${esc(r.key ?? r.group ?? r.name)}">${name}</span>`;
+      }},
       {label:"Spent",num:true,money:true,get:r=>r.outflow},
       {label:"Returns",num:true,money:true,get:r=>r.inflow},
       {label:"Unclassified in",num:true,money:true,get:r=>r.unclassified_inflow},
       {label:"Net spent",num:true,money:true,get:r=>r.net},
       {label:"Count",num:true,get:r=>r.count},
-    ]);
+    ];
+    const groups = d.groups || d.summary || [];
+    let rows = Array.isArray(groups) ? groups
+      : Object.entries(groups).map(([k,v])=>({key:k, ...(typeof v==='object'?v:{value:v})}));
+    const s = _sort[current.id];
+    if (s && s.col !== null) {
+      const c = cols[s.col];
+      rows = rows.slice().sort((a,b) => {
+        const va = c.get(a), vb = c.get(b);
+        if (typeof va === "number" && typeof vb === "number") {
+          return s.dir === "asc" ? va - vb : vb - va;
+        }
+        const sa = String(va ?? ""), sb = String(vb ?? "");
+        return s.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+      });
+    }
+    return table(rows, cols, {
+      sortCol: s?.col ?? null, sortDir: s?.dir ?? "asc",
+      onSort: onSort
+    });
   },
   networth(d) {
     return table(d.history, [
