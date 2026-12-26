@@ -721,7 +721,13 @@ function onSort(i) {
 function drillDown(el) {
   const name = el.getAttribute("data-name");
   const groupBy = filterVal($("f_group_by")) || "category";
-  _drillDown = {key: groupBy, value: name};
+  // Capture the current date range so the transactions view shows the same month.
+  let start = null, end = null;
+  if (current.range) {
+    start = filterVal($("f_" + current.range.start));
+    end = filterVal($("f_" + current.range.end));
+  }
+  _drillDown = {key: groupBy, value: name, start, end};
   const t = TABS.find(t => t.id === "transactions");
   if (t) selectTab(t);
 }
@@ -1052,6 +1058,8 @@ function collectParams() {
   if (_drillDown && current.id === "transactions") {
     if (_drillDown.key === "category") p.set("category", _drillDown.value);
     else p.set("search", _drillDown.value);
+    if (_drillDown.start) p.set("start_date", _drillDown.start);
+    if (_drillDown.end) p.set("end_date", _drillDown.end);
     _drillDown = null;
   }
   return p.toString();
