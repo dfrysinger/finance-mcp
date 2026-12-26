@@ -39,6 +39,28 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_repair(args: argparse.Namespace) -> int:
+    """Rebuild cache.json from the durable archive.db.
+
+    Use this when cache.json and archive.db have drifted out of sync
+    (e.g. archive.db was restored from a backup without cache.json).
+    The archive is the source of truth; cache.json is regenerated from it.
+    """
+    from pathlib import Path
+    db_path = config.home_dir() / "archive.db"
+    if not db_path.exists():
+        print(f"No archive.db at {db_path}; nothing to repair.", file=sys.stderr)
+        return 1
+    view = store.load_archive_view()
+    cache_path = config.cache_path()
+    store.save_cache(view, cache_path)
+    print(
+        f"Repaired {cache_path} from archive.db: "
+        f"{len(view['accounts'])} accounts, {len(view['transactions'])} transactions."
+    )
+    return 0
+
+
 def _cmd_crew(args: argparse.Namespace) -> int:
     if args.crew_command == "activity":
         result = crew.pocket_activity(args.account, args.pocket, after=args.after)
@@ -889,6 +911,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stats = sub.add_parser("stats", help="archive size and date coverage")
     p_stats.set_defaults(func=_cmd_stats)
+
+    p_repair = sub.add_parser(
+        "repair",
+        help="rebuild cache.json from the durable archive.db",
+    )
+    p_repair.set_defaults(func=_cmd_repair)
 
     p_imp = sub.add_parser(
         "import",
