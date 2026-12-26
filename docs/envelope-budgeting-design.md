@@ -440,6 +440,121 @@ A single user-supplied JSON file (default `~/.finance-mcp/budget.json`,
   `match` keyword; an envelope-less bill is a tracked subscription. An internal
   transfer (with a source) is conserved as a paired debit/credit.
 
+### Schema
+
+```json
+{
+  "version": 1,
+  "envelopes": [
+    {
+      "name": "Groceries",
+      "accounts": ["schwab:1234", "chase:5678"],
+      "monthly_target": 600.00,
+      "role": "spending"
+    }
+  ],
+  "recurring": [
+    {
+      "name": "Netflix",
+      "envelope": "Groceries",
+      "amount": 15.99,
+      "cadence": "monthly",
+      "day": 5,
+      "match": "Netflix",
+      "lifecycle": "active",
+      "variable": false
+    },
+    {
+      "name": "Spotify",
+      "amount": 10.99,
+      "cadence": "monthly",
+      "day": 12,
+      "match": "Spotify"
+    }
+  ],
+  "scheduled_transfers": [
+    {
+      "name": "Paycheck to Groceries",
+      "to": "Groceries",
+      "from": "Hub",
+      "amount": 600.00,
+      "cadence": "monthly",
+      "day": 1
+    }
+  ],
+  "recurring_amount_tolerance_pct": 0.1,
+  "debt_accounts": [
+    {
+      "account_id": "fidelity:loan1234",
+      "label": "Auto Loan",
+      "expected_amount": 350.00,
+      "due_day": 15,
+      "payment_source": {
+        "description_contains": ["AUTO LOAN PAYMENT"],
+        "account_id": "schwab:9999"
+      }
+    }
+  ]
+}
+```
+
+**Top-level**
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `version` | int | No | Must be `1`. Newer versions are rejected. |
+| `envelopes` | list | Yes | At least one envelope. |
+| `recurring` | list | No | Recurring bills / subscriptions. |
+| `scheduled_transfers` | list | No | Scheduled inflows into envelopes. |
+| `recurring_amount_tolerance_pct` | float | No | 0.0–1.0 fraction of amount a charge may drift and still match a bill. Default `0.0` (exact match). |
+| `debt_accounts` | list | No | Liability accounts whose payments are audited. |
+
+**Envelope** (each entry in `envelopes`)
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string | Yes | Non-empty, case-insensitively unique across envelopes. |
+| `accounts` | list[string] | Yes | Non-empty list of account ids. Each account id may belong to only one envelope. |
+| `monthly_target` | number | No | Monthly spend target in dollars; must be a whole number of cents (e.g. `600.00` is OK, `600.005` is rejected). `null` or absent means no target. |
+| `role` | string | No | Free-form label (e.g. `"spending"`, `"hub"`). |
+
+**Recurring bill** (each entry in `recurring`)
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string | Yes | Non-empty. |
+| `envelope` | string | No\* | Must match an existing envelope name (case-insensitive). |
+| `amount` | number | Yes | Positive, whole number of cents. |
+| `cadence` | string | Yes | Must be `"monthly"`. |
+| `day` | int | Yes | 1–31, clamped to each month's actual length. |
+| `match` | string | No\* | Merchant keyword (must contain at least one letter). Pins the bill to charges by merchant name. |
+| `lifecycle` | string | No | `"active"` (default), `"canceling"`, or `"canceled"`. |
+| `cancel_effective` | string | No | ISO date (`YYYY-MM-DD`). Required when `lifecycle` is `"canceling"` or `"canceled"`; forbidden when `"active"`. |
+| `variable` | bool | No | `true` when the amount legitimately changes each cycle. Requires a `match` keyword. Default `false`. |
+
+\* A recurring bill needs at least one of `envelope` or `match`.
+
+**Scheduled transfer** (each entry in `scheduled_transfers`)
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string | Yes | Non-empty. |
+| `to` | string | Yes | Destination envelope name (must exist). |
+| `from` | string | No | Source envelope name (must exist and differ from `to`). Absent = external inflow (direct deposit). |
+| `amount` | number | Yes | Positive, whole number of cents. |
+| `cadence` | string | Yes | Must be `"monthly"`. |
+| `day` | int | Yes | 1–31, clamped to each month's actual length. |
+
+**Debt account** (each entry in `debt_accounts`)
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `account_id` | string | Yes | Non-empty, unique across debt accounts. |
+| `label` | string | Yes | Human name shown on red-flags view. |
+| `expected_amount` | number | No | Normal monthly payment in whole cents. Context only; not compared. |
+| `due_day` | int | No | 1–31, clamped to each audited month. Gates missed-payment checks. |
+| `payment_source` | object | No | When set, payments are detected from matching outflows on a funding account instead of the debt account's own postings. Fields: `description_contains` (required list of non-empty strings), `account_id` (optional, scopes the search to one account). |
+
 This file is the SSOT for budget *intent*. It lives outside the repo (it is
 personal data), alongside the existing finance-mcp credential/cache home, and is
 referenced by path. Targets and the calendar are not duplicated anywhere in code.
