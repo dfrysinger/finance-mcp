@@ -36,6 +36,7 @@ _ENDPOINTS: dict[str, tuple] = {
     "networth": (server.net_worth_history, {}),
     "stats": (server.archive_stats, {}),
     "categorization": (server.categorization_status, {}),
+    "category_rules": (server.list_category_rules, {}),
     "transactions": (
         server.get_transactions,
         {
@@ -670,6 +671,7 @@ function monthsAgoStart(n) {
 const TABS = [
   { id:"accounts",      label:"Accounts",      filters:[] },
   { id:"redflags",      label:"Red flags",     filters:[ {k:"as_of",type:"date"} ] },
+  { id:"category_rules", label:"Rules",       filters:[] },
   { id:"transactions",  label:"Transactions",
       range:{start:"start_date",end:"end_date"},
       filters:[
@@ -702,14 +704,26 @@ const TABS = [
 ];
 
 let current = TABS[0];
-let _sort = {col: null, dir: "asc"};
+let _sort = {}; // tabId -> {col, dir}
+let _drillDown = null; // {key, value} pending filter to apply on next load
 
 // Global sort handler referenced by inline onclick in sortable table headers.
-// _sort is module-scoped so this can read/write it.
+// _sort is per-tab so switching tabs doesn't carry over a sort column that
+// doesn't exist on the new tab's table.
 function onSort(i) {
-  if (_sort.col === i) _sort.dir = _sort.dir === "asc" ? "desc" : "asc";
-  else { _sort.col = i; _sort.dir = "asc"; }
+  const s = _sort[current.id] = _sort[current.id] || {col: null, dir: "asc"};
+  if (s.col === i) s.dir = s.dir === "asc" ? "desc" : "asc";
+  else { s.col = i; s.dir = "asc"; }
   load();
+}
+// Clicking a spending summary group drills down into the Transactions tab,
+// filtering to that group's category/account/org/month/envelope.
+function drillDown(el) {
+  const name = el.getAttribute("data-name");
+  const groupBy = filterVal($("f_group_by")) || "category";
+  _drillDown = {key: groupBy, value: name};
+  const t = TABS.find(t => t.id === "transactions");
+  if (t) selectTab(t);
 }
 const $ = (id) => document.getElementById(id);
 
@@ -1034,6 +1048,12 @@ function collectParams() {
     const v = filterVal($("f_" + k));
     if (v !== undefined && v !== "") p.set(k, v);
   }
+  // Apply a pending drill-down filter (clicked from a spending summary group).
+  if (_drillDown && current.id === "transactions") {
+    if (_drillDown.key === "category") p.set("category", _drillDown.value);
+    else p.set("search", _drillDown.value);
+    _drillDown = null;
+  }
   return p.toString();
 }
 
@@ -1086,6 +1106,41 @@ const RENDER = {
     }
     return out;
   },
+  category_rules(d) {
+    const rules = d.rules || [];
+    if (!rules.length) {
+      return `<p class="muted">No category rules yet. Add them with <code>finance-mcp rules add</code>.</p>`;
+    }
+    const cols = [
+      {k:"rule_id",label:"#",num:true},
+      {k:"pattern",label:"Pattern"},
+      {k:"category",label:"Category"},
+      {k:"field",label:"Field"},
+      {label:"Transfer",get:r=>r.is_transfer?pill("yes","good"):""},
+      {k:"priority",label:"Priority",num:true},
+      {k:"match_mode",label:"Match mode"},
+      {k:"account_id",label:"Account"},
+      {k:"created_at",label:"Created"},
+    ];
+    let rows = rules;
+    const s = _sort[current.id];
+    if (s?.col !== null) {
+      const c = cols[s.col];
+      rows = rows.slice().sort((a,b) => {
+        const va = c.get ? c.get(a) : a[c.k];
+        const vb = c.get ? c.get(b) : b[c.k];
+        if (typeof va === "number" && typeof vb === "number") {
+          return s.dir === "asc" ? va - vb : vb - va;
+        }
+        const sa = String(va ?? ""), sb = String(vb ?? "");
+        return s.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+      });
+    }
+    return table(rows, cols, {
+      sortCol: s?.col ?? null, sortDir: s?.dir ?? "asc",
+      onSort: onSort
+    });
+  },
   accounts(d) {
     if (d.synced_at) $("syncedAt").textContent = "synced " + d.synced_at;
     const rows = (d.accounts||[]).slice().sort((a,b)=>(b.balance||0)-(a.balance||0));
@@ -1137,26 +1192,30 @@ const RENDER = {
       {label:"Xfer",html:true,get:r=>r.is_transfer?pill("transfer"):""},
     ];
     let rows = d.transactions;
-    if (_sort.col !== null) {
-      const c = cols[_sort.col];
+    const s = _sort[current.id];
+    if (s?.col !== null) {
+      const c = cols[s.col];
       rows = rows.slice().sort((a,b) => {
         const va = c.get ? c.get(a) : a[c.k];
         const vb = c.get ? c.get(b) : b[c.k];
         if (typeof va === "number" && typeof vb === "number") {
-          return _sort.dir === "asc" ? va - vb : vb - va;
+          return s.dir === "asc" ? va - vb : vb - va;
         }
         const sa = String(va ?? ""), sb = String(vb ?? "");
-        return _sort.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+        return s.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
       });
     }
     return note + table(rows, cols, {
-      sortCol: _sort.col, sortDir: _sort.dir,
+      sortCol: s?.col ?? null, sortDir: s?.dir ?? "asc",
       onSort: onSort
     });
   },
   summary(d) {
     const cols = [
-      {label:"Group",get:r=>r.key ?? r.group ?? r.name},
+      {label:"Group",html:true,get:r=>{
+        const name = esc(r.key ?? r.group ?? r.name);
+        return `<span class="link" onclick="drillDown(this)" data-name="${esc(r.key ?? r.group ?? r.name)}">${name}</span>`;
+      }},
       {label:"Spent",num:true,money:true,get:r=>r.outflow},
       {label:"Returns",num:true,money:true,get:r=>r.inflow},
       {label:"Unclassified in",num:true,money:true,get:r=>r.unclassified_inflow},
@@ -1166,19 +1225,20 @@ const RENDER = {
     const groups = d.groups || d.summary || [];
     let rows = Array.isArray(groups) ? groups
       : Object.entries(groups).map(([k,v])=>({key:k, ...(typeof v==='object'?v:{value:v})}));
-    if (_sort.col !== null) {
-      const c = cols[_sort.col];
+    const s = _sort[current.id];
+    if (s?.col !== null) {
+      const c = cols[s.col];
       rows = rows.slice().sort((a,b) => {
         const va = c.get(a), vb = c.get(b);
         if (typeof va === "number" && typeof vb === "number") {
-          return _sort.dir === "asc" ? va - vb : vb - va;
+          return s.dir === "asc" ? va - vb : vb - va;
         }
         const sa = String(va ?? ""), sb = String(vb ?? "");
-        return _sort.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+        return s.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
       });
     }
     return table(rows, cols, {
-      sortCol: _sort.col, sortDir: _sort.dir,
+      sortCol: s?.col ?? null, sortDir: s?.dir ?? "asc",
       onSort: onSort
     });
   },
