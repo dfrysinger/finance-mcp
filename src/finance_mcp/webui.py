@@ -702,6 +702,15 @@ const TABS = [
 ];
 
 let current = TABS[0];
+let _sort = {col: null, dir: "asc"};
+
+// Global sort handler referenced by inline onclick in sortable table headers.
+// _sort is module-scoped so this can read/write it.
+function onSort(i) {
+  if (_sort.col === i) _sort.dir = _sort.dir === "asc" ? "desc" : "asc";
+  else { _sort.col = i; _sort.dir = "asc"; }
+  load();
+}
 const $ = (id) => document.getElementById(id);
 
 function money(v) {
@@ -715,9 +724,18 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"]/g, c =>
     ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
-function table(rows, cols) {
+function table(rows, cols, opts={}) {
   if (!rows || !rows.length) return `<p class="muted">No rows.</p>`;
-  const head = cols.map(c => `<th class="${c.num?'num':''}">${esc(c.label)}</th>`).join("");
+  const {sortCol=null, sortDir="asc", onSort=null} = opts;
+  const head = cols.map((c,i) => {
+    const cls = c.num?'num':'';
+    let label = esc(c.label);
+    if (onSort) {
+      const indicator = sortCol === i ? (sortDir === "asc" ? " ▲" : " ▼") : "";
+      label = `<span onclick="onSort(${i})" style="cursor:pointer;user-select:none">${label}${indicator}</span>`;
+    }
+    return `<th class="${cls}">${label}</th>`;
+  }).join("");
   const body = rows.map(r => "<tr>" + cols.map(c => {
     const raw = c.get ? c.get(r) : r[c.k];
     const cell = c.money ? money(raw) : (c.html ? raw : esc(raw));
@@ -1110,27 +1128,59 @@ const RENDER = {
   },
   transactions(d) {
     const note = `<p class="muted">${d.returned} of ${d.total_matches} matches shown.</p>`;
-    return note + table(d.transactions, [
+    const cols = [
       {k:"posted",label:"Date"},
       {k:"account_name",label:"Account"},
       {label:"Description",get:r=>r.description||r.payee||r.memo||""},
       {k:"amount_float",label:"Amount",num:true,money:true},
       {k:"category",label:"Category"},
       {label:"Xfer",html:true,get:r=>r.is_transfer?pill("transfer"):""},
-    ]);
+    ];
+    let rows = d.transactions;
+    if (_sort.col !== null) {
+      const c = cols[_sort.col];
+      rows = rows.slice().sort((a,b) => {
+        const va = c.get ? c.get(a) : a[c.k];
+        const vb = c.get ? c.get(b) : b[c.k];
+        if (typeof va === "number" && typeof vb === "number") {
+          return _sort.dir === "asc" ? va - vb : vb - va;
+        }
+        const sa = String(va ?? ""), sb = String(vb ?? "");
+        return _sort.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+      });
+    }
+    return note + table(rows, cols, {
+      sortCol: _sort.col, sortDir: _sort.dir,
+      onSort: onSort
+    });
   },
   summary(d) {
-    const groups = d.groups || d.summary || [];
-    const rows = Array.isArray(groups) ? groups
-      : Object.entries(groups).map(([k,v])=>({key:k, ...(typeof v==='object'?v:{value:v})}));
-    return table(rows, [
+    const cols = [
       {label:"Group",get:r=>r.key ?? r.group ?? r.name},
       {label:"Spent",num:true,money:true,get:r=>r.outflow},
       {label:"Returns",num:true,money:true,get:r=>r.inflow},
       {label:"Unclassified in",num:true,money:true,get:r=>r.unclassified_inflow},
       {label:"Net spent",num:true,money:true,get:r=>r.net},
       {label:"Count",num:true,get:r=>r.count},
-    ]);
+    ];
+    const groups = d.groups || d.summary || [];
+    let rows = Array.isArray(groups) ? groups
+      : Object.entries(groups).map(([k,v])=>({key:k, ...(typeof v==='object'?v:{value:v})}));
+    if (_sort.col !== null) {
+      const c = cols[_sort.col];
+      rows = rows.slice().sort((a,b) => {
+        const va = c.get(a), vb = c.get(b);
+        if (typeof va === "number" && typeof vb === "number") {
+          return _sort.dir === "asc" ? va - vb : vb - va;
+        }
+        const sa = String(va ?? ""), sb = String(vb ?? "");
+        return _sort.dir === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+      });
+    }
+    return table(rows, cols, {
+      sortCol: _sort.col, sortDir: _sort.dir,
+      onSort: onSort
+    });
   },
   networth(d) {
     return table(d.history, [
